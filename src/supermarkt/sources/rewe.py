@@ -554,9 +554,12 @@ class OfficialReweSource:
     def _parse_card(self, card: Any, *, nan: str, category: str, market_id: str, market_url: str, reference_date: date | None = None) -> tuple[Offer | None, bool]:
         title_node = card.select_one(".cor-offer-information__title") if card is not None else None
         title = self._offer_title(title_node)
-        price = self._money(card.select_one(".cor-offer-price__tag-price") if card is not None else None)
         if not title:
             return None, False
+
+        price = self._money(card.select_one(".cor-offer-price__tag-price"))
+        if price is None:
+            price = self._money(card.select_one(".cor-offer-price-arrow__new"))
 
         details = [
             clean_text(node.get_text(" ", strip=True))
@@ -566,7 +569,11 @@ class OfficialReweSource:
         description = " ".join(details)
         bonus = self._bonus_amount(card, description)
         if price is None or price <= 0:
-            return None, bonus is not None and bonus > 0
+            badge = card.select_one(".cor-loyalty-badge")
+            badge_text = clean_text(badge.get_text(" ", strip=True)) if badge is not None else ""
+            percentage = re.fullmatch(r"(\d{1,3}(?:[.,]\d+)?)\s*%", badge_text)
+            rate = parse_number(percentage.group(1)) if percentage else None
+            return None, (bonus is not None and bonus > 0) or (rate is not None and 0 < rate <= 100)
         base_price, base_unit = parse_base_price_text(description)
         pack = normalize_pack(f"{title} {description}")
         image_url = self._product_image(card, market_url)
