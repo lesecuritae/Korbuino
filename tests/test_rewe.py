@@ -536,3 +536,48 @@ def test_rewe_missing_card_is_partial_even_when_the_rest_of_the_catalogue_is_fil
     assert len(result) == 1 and result[0].price == 3.79
     assert "1 Angebotskarten" in result.note
     assert source.last_unknown_count == 1
+
+
+def test_rewe_price_arrow_imports_only_the_discount_price():
+    from bs4 import BeautifulSoup
+
+    # Reduced from the REWE Center Leipzig price-arrow card (week 49/2026).
+    html = '''
+        <article class="cor-offer-renderer-tile">
+          <div class="cor-offer-price-arrow">
+            <div class="cor-offer-price-arrow__old"><s>1,49 €</s>*</div>
+            <div class="cor-offer-price-arrow__new">0,99 €</div>
+          </div>
+          <h3 class="cor-offer-information__title">Red Bull Energy Drink</h3>
+          <span class="cor-offer-information__additional">je 0,25-l-Dose</span>
+          <span class="cor-offer-information__additional">(1 l = 3,96 €)</span>
+          <span class="cor-offer-information__additional">zzgl. 0,25 € Pfand</span>
+        </article>
+    '''
+    source = OfficialReweSource(object())
+    args = {"nan": "2201429", "category": "Topangebote", "market_id": "1931419", "market_url": "https://www.rewe.de/angebote/test/"}
+    offer, bonus_only = source._parse_card(BeautifulSoup(html, "html.parser"), **args)
+    assert offer is not None
+    assert offer.price == 0.99 and offer.base_price == 3.96 and offer.deposit == 0.25
+    assert not bonus_only
+
+    soup = BeautifulSoup(html, "html.parser")
+    soup.select_one(".cor-offer-price-arrow__new").decompose()
+    assert source._parse_card(soup, **args) == (None, False)
+
+
+@pytest.mark.parametrize("value,expected", [("10%", True), ("0 %", False), ("", False)])
+def test_rewe_percentage_badge_without_euro_price_is_classified_as_bonus(value, expected):
+    from bs4 import BeautifulSoup
+
+    # Reduced from the Apple / Google Play gift-card bonus cards from the same market.
+    card = BeautifulSoup(f'''
+        <article class="cor-offer-renderer-tile">
+          <div class="cor-loyalty-badge"><img alt="REWE Bonus Logo" />{value}</div>
+          <h3 class="cor-offer-information__title">Apple Geschenkkarten</h3>
+          <span class="cor-offer-information__additional">je St.</span>
+        </article>
+    ''', "html.parser")
+    source = OfficialReweSource(object())
+    assert source._parse_card(card, nan="9944134", category="rewe-bonus-produkte", market_id="1931419",
+                              market_url="https://www.rewe.de/angebote/test/") == (None, expected)
