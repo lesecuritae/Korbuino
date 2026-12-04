@@ -1,3 +1,15 @@
+## 0.1.87
+
+### Deutsch
+
+- REWE-Angebote mit durchgestrichenem Altpreis werden in Web und MCP mit dem tatsächlich ausgezeichneten Angebotspreis angezeigt. Reine Prozentbonus-Karten werden als Bonus erkannt und erzeugen keinen erfundenen Preis.
+- Die Zuordnung von Angeboten zu Warengruppen wurde in der Android-App und im Backend präzisiert. Der Name Korbuino wird in App, Weboberfläche und Dokumentation einheitlicher verwendet.
+
+### English
+
+- REWE offers with a crossed-out price show the advertised sale price in the web interface and MCP. Percentage-only bonus cards are recognized as bonuses without creating a price.
+- Offer categorization is more accurate in the Android app and backend. The app, web interface, and documentation use the Korbuino name more consistently.
+
 ## 0.1.86
 
 ### Deutsch
