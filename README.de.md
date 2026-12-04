@@ -4,6 +4,8 @@
 
 Die veröffentlichte APK ist die native Kotlin-/Jetpack-Compose-App unter [`android/`](android/). Sie lädt Händlerangebote direkt und speichert sie offline in Room. Optional kann eine eigene Korbuino-Docker-Instanz verbunden werden; Zugangsdaten bleiben im Android Keystore. Details und APK-Bauanleitung stehen in [`android/README.md`](android/README.md).
 
+Jedes neue [GitHub-Release](https://github.com/lesecuritae/Korbuino/releases) enthält eine Android-APK namens `korbuino-<Version>.apk` und ihre SHA-256-Prüfsumme. Wer in Obtainium noch einen Filter für `korbunio` gespeichert hat, kann ihn auf `^korbuino-.*\.apk$` ändern.
+
 Bonusprogramme: [geprüfte Funktionen und Quellgrenzen](docs/loyalty-support.md).
 
 [← Sprachauswahl](README.md) · [English](README.en.md)

@@ -177,9 +177,6 @@ jobs:
           release_apk="korbuino-${version}.apk"
           cp android/app/build/outputs/apk/standard/release/app-standard-release.apk "$release_apk"
           sha256sum "$release_apk" > "${release_apk}.sha256"
-          compatibility_apk="korbunio-${version}.apk"
-          cp "$release_apk" "$compatibility_apk"
-          sha256sum "$compatibility_apk" > "${compatibility_apk}.sha256"
           awk 'NR == 1 { next } /^##? / { exit } { print }' RELEASE_NOTES.md > /tmp/release-notes.md
 
       - name: Publish tagged APK release
@@ -204,8 +201,6 @@ jobs:
           asset_paths = [
               Path(f"korbuino-{version}.apk"),
               Path(f"korbuino-{version}.apk.sha256"),
-              Path(f"korbunio-{version}.apk"),
-              Path(f"korbunio-{version}.apk.sha256"),
           ]
           expected_assets = {path.name for path in asset_paths}
           api_base = f"https://api.github.com/repos/{repository}"
@@ -246,10 +241,11 @@ jobs:
           )
           if status == 200:
               existing_assets = {asset["name"] for asset in existing.get("assets", [])}
-              if expected_assets == existing_assets:
-                  print("Release and both assets already exist.")
+              missing_assets = expected_assets - existing_assets
+              if not missing_assets:
+                  print("Release and expected assets already exist.")
                   raise SystemExit(0)
-              request("DELETE", f"{api_base}/releases/{existing['id']}")
+              raise RuntimeError(f"Existing release is missing assets: {sorted(missing_assets)}")
 
           release_notes = Path("/tmp/release-notes.md").read_text(encoding="utf-8")
           _, release = request(
