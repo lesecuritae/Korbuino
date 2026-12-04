@@ -4,6 +4,8 @@
 
 The published APK is the native Kotlin/Jetpack Compose app in [`android/`](android/). It fetches retailer offers directly and stores them offline in Room. Users can optionally connect their own Korbuino Docker instance; credentials stay in the Android Keystore. See [`android/README.md`](android/README.md) for details and APK build instructions.
 
+Each new [GitHub release](https://github.com/lesecuritae/Korbuino/releases) includes one Android APK named `korbuino-<version>.apk` and its SHA-256 checksum. If your Obtainium entry still filters for `korbunio`, update the filter to `^korbuino-.*\.apk$`.
+
 Loyalty programs: [tested behavior and source limitations](docs/loyalty-support.md).
 
 [← Language selection](README.md) · [Deutsch](README.de.md)
