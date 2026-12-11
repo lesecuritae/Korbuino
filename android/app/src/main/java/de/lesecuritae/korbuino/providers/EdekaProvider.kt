@@ -1,7 +1,9 @@
 package de.lesecuritae.korbuino.providers
 
+import de.lesecuritae.korbuino.BuildConfig
 import de.lesecuritae.korbuino.data.OfferEntity
 import de.lesecuritae.korbuino.data.ProductEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -91,8 +93,16 @@ class EdekaProvider(
         val payload = try {
             getJson(url.toString())
         } catch (failure: LegacyHttpError) {
-            if (failure.code !in setOf(404, 410)) throw failure
-            return fromPublicSearch(postalCode, reference)
+            if (failure.code !in setOf(403, 404, 410)) throw failure
+            return try {
+                fromPublicSearch(postalCode, reference)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (failure.code != 403) throw error
+                failure.addSuppressed(error)
+                throw failure
+            }
         }
         val candidates = candidateMarkets(payload, postalCode)
         check(candidates.isNotEmpty()) { "EDEKA fand für PLZ $postalCode keinen nutzbaren Markt" }
@@ -175,7 +185,7 @@ class EdekaProvider(
             try {
                 val result = parseOffers(EdekaHtmlOffers.parse(getHtml(source), source), marketId, source, reference)
                 if (result.offers.isNotEmpty()) return result
-            } catch (failure: kotlinx.coroutines.CancellationException) {
+            } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
                 problems += "Markt $marketId: ${failure.message}"
@@ -211,7 +221,7 @@ class EdekaProvider(
     }
 
     private fun getHtml(url: String): String = http.newCall(Request.Builder().url(url)
-        .header("Accept", "text/html").header("User-Agent", USER_AGENT).build()).execute().use { response ->
+        .header("Accept", "text/html").header("User-Agent", PUBLIC_USER_AGENT).build()).execute().use { response ->
         check(response.isSuccessful) { "EDEKA Marktseite HTTP ${response.code}" }
         val base = publicBaseUrl.toHttpUrl()
         val final = response.request.url
@@ -383,6 +393,7 @@ class EdekaProvider(
         private const val MARKET_SEARCH_URL = CHALLENGE_PAGE
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36"
+        private val PUBLIC_USER_AGENT = "Korbuino/${BuildConfig.VERSION_NAME} (+https://github.com/lesecuritae/Korbuino)"
         private val BERLIN: ZoneId = ZoneId.of("Europe/Berlin")
         private val POSTAL = Regex("^\\d{5}$")
         private val PUBLIC_OFFER_PATH = Regex("""/maerkte/([0-9]+)/angebote/?""")

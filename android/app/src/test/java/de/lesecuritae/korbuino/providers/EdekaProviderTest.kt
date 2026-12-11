@@ -32,6 +32,7 @@ class EdekaProviderTest {
         today = { friday },
         handoff = handoff,
         now = { 1_000L },
+        publicBaseUrl = server.url("/").toString().trimEnd('/'),
     )
 
     /** Serves the market search and per-market offers from a fixed table. */

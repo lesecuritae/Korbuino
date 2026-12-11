@@ -56,8 +56,9 @@ class EdekaHtmlOffersTest {
         }
     }
     @Test fun `public search keeps checkout prices for the matching postal code and retailer`() = runTest {
-        for (marktkauf in listOf(false, true)) {
+        for (legacyStatus in listOf(404, 403, null)) {
             MockWebServer().use { server ->
+                val marktkauf = legacyStatus == null
                 val postal = "50939"
                 val term = if (marktkauf) "$postal Marktkauf" else postal
                 val marketId = if (marktkauf) "070697" else "070696"
@@ -66,7 +67,7 @@ class EdekaHtmlOffersTest {
                     <address>Teststraße 1, $zip Köln</address>
                     <a href="/maerkte/$id/angebote">Angebote</a></disclosure-panel></li>
                 """.trimIndent()
-                if (!marktkauf) server.enqueue(MockResponse().setResponseCode(404))
+                if (legacyStatus != null) server.enqueue(MockResponse().setResponseCode(legacyStatus))
                 server.enqueue(MockResponse().setBody("""
                     <form id="local-search"><input name="term" value="$term"></form>
                     <ul id="search-results-markets-list">
