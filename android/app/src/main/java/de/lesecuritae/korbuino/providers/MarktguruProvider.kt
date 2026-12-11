@@ -47,6 +47,19 @@ class MarktguruProvider(
     override suspend fun fetch(request: RetailerRequest): ProviderResult = withContext(Dispatchers.IO) {
         require(Regex("^\\d{5}$").matches(request.postalCode)) { "Ungültige PLZ" }
         val credentials = discoverCredentials()
+        val (first, totalChanged) = fetchPages(request, credentials)
+        if (!totalChanged) return@withContext first
+        val retry = try {
+            fetchPages(request, credentials).first
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return@withContext first
+        }
+        if (!retry.preserveMissingOffers || retry.offers.size > first.offers.size) retry else first
+    }
+
+    private fun fetchPages(request: RetailerRequest, credentials: Pair<String, String>): Pair<ProviderResult, Boolean> {
         val products = linkedMapOf<String, ProductEntity>()
         val offers = linkedMapOf<String, OfferEntity>()
         var offset = 0
@@ -59,7 +72,7 @@ class MarktguruProvider(
                 check(rows.all { it is JsonObject }) { "Marktguru Angebotsformat unbekannt" }
                 val total = root["totalResults"]?.jsonPrimitive?.intOrNull
                 check(root["totalResults"] == null || (total != null && total in 0..5000)) { "Marktguru Gesamtzahl unbekannt oder Seitenlimit überschritten" }
-                check(total == null || expectedTotal == null || total == expectedTotal) { "Marktguru Gesamtzahl während des Abrufs verändert" }
+                if (total != null && expectedTotal != null && total != expectedTotal) throw ChangedSearchTotal()
                 if (total != null) expectedTotal = total
                 val declared = expectedTotal
                 check(declared == null || (offset + rows.size <= declared && (rows.isNotEmpty() || offset >= declared))) { "Marktguru Teilantwort: angekündigte Treffer fehlen" }
@@ -73,14 +86,17 @@ class MarktguruProvider(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (offers.isEmpty()) throw error
+                if (offers.isEmpty() && error !is ChangedSearchTotal) throw error
                 val reason = error.message?.takeIf { it.startsWith("Marktguru") }?.take(180) ?: error.javaClass.simpleName
-                return@withContext ProviderResult(products.values.toList(), offers.values.toList(),
-                    preserveMissingOffers = true, sourceWarnings = listOf("Marktguru: Seite ${pageIndex + 1} unvollständig ($reason)"))
+                return ProviderResult(products.values.toList(), offers.values.toList(),
+                    preserveMissingOffers = true, sourceWarnings = listOf("Marktguru: Seite ${pageIndex + 1} unvollständig ($reason)")) to
+                    (error is ChangedSearchTotal)
             }
         }
-        ProviderResult(products.values.toList(), offers.values.toList())
+        return ProviderResult(products.values.toList(), offers.values.toList()) to false
     }
+
+    private class ChangedSearchTotal : IllegalStateException("Marktguru Gesamtzahl während des Abrufs verändert")
 
     private fun fetchPage(postalCode: String, offset: Int, credentials: Pair<String, String>): JsonObject {
         val url = apiUrl.toHttpUrl().newBuilder()

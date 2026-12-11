@@ -55,6 +55,43 @@ class EdekaHtmlOffersTest {
             assertEquals(4, server.requestCount)
         }
     }
+    @Test fun `public search keeps checkout prices for the matching postal code and retailer`() = runTest {
+        for (marktkauf in listOf(false, true)) {
+            MockWebServer().use { server ->
+                val postal = "50939"
+                val term = if (marktkauf) "$postal Marktkauf" else postal
+                val marketId = if (marktkauf) "070697" else "070696"
+                fun card(label: String, zip: String, id: String) = """
+                    <li><disclosure-panel data-tracking-event='["select_market",{"market_name":"$label"}]'>
+                    <address>Teststraße 1, $zip Köln</address>
+                    <a href="/maerkte/$id/angebote">Angebote</a></disclosure-panel></li>
+                """.trimIndent()
+                if (!marktkauf) server.enqueue(MockResponse().setResponseCode(404))
+                server.enqueue(MockResponse().setBody("""
+                    <form id="local-search"><input name="term" value="$term"></form>
+                    <ul id="search-results-markets-list">
+                        ${card("Marktkauf Falsch", "50940", "070698")}
+                        ${card("EDEKA Romano", postal, "070696")}
+                        ${card("Marktkauf Beispiel", postal, "070697")}
+                    </ul>
+                """.trimIndent()))
+                server.enqueue(MockResponse().setBody(fixture().replaceFirst("<span class=\"sr-only\">Festpreis von 1.29€</span>", "")))
+                val provider = EdekaProvider(
+                    OkHttpClient(), server.url("/markets").toString(), server.url("/api-offers").toString(), { day },
+                    handoff = { null }, publicBaseUrl = server.url("/").toString().trimEnd('/'), marktkauf = marktkauf,
+                )
+                val result = provider.fetch(RetailerRequest(postal))
+                assertEquals(8, result.offers.size)
+                assertEquals(marketId, result.storeId)
+                assertTrue(result.offers.all { it.retailerId == if (marktkauf) "marktkauf" else "edeka" })
+                assertTrue(result.offers.any { it.loyaltyProgram == if (marktkauf) "marktkauf_app" else "edeka_app" })
+                if (!marktkauf) assertEquals("/markets", server.takeRequest().requestUrl?.encodedPath)
+                assertEquals(term, server.takeRequest().requestUrl?.queryParameter("suchbegriff"))
+                assertEquals("/maerkte/$marketId/angebote/", server.takeRequest().path)
+            }
+        }
+    }
+
     @Test fun `exactly matching legacy ids survive metadata upgrades while ambiguous variants never share an id`() {
         val provider = EdekaProvider()
         val current = provider.parseOffers(EdekaHtmlOffers.parse(fixture(), "https://www.edeka.de/maerkte/070696/angebote/"), "12145", "https://www.edeka.de/maerkte/070696/angebote/", day)

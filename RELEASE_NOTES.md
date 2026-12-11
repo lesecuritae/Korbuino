@@ -1,3 +1,15 @@
+## 0.1.88
+
+### Deutsch
+
+- EDEKA und Marktkauf laden Wochenangebote über die aktuelle öffentliche Marktsuche. Marktkauf ist jetzt auch in der nativen Android-App als Händler verfügbar.
+- Bei wechselnder Trefferzahl startet Korbuino die betroffene Marktguru-Abfrage einmal neu.
+
+### English
+
+- EDEKA and Marktkauf load weekly offers through the current public store finder. Marktkauf is now also available in the native Android app.
+- Korbuino retries the affected Marktguru query once when its result count changes during pagination.
+
 ## 0.1.87
 
 ### Deutsch

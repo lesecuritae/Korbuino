@@ -104,12 +104,28 @@ class MarktguruProviderTest {
             server.enqueue(MockResponse().setBody("<script>{\"apiKey\":\"a\",\"clientKey\":\"c\"}</script>"))
             server.enqueue(MockResponse().setBody("""{"totalResults":2,"results":[{"id":"a","product":{"name":"Fixture A"},"price":1}]}"""))
             server.enqueue(MockResponse().setBody(last))
+            if (last.contains("totalResults\":3")) server.enqueue(MockResponse().setResponseCode(503))
             val result = MarktguruProvider("Lidl", OkHttpClient(), server.url("/home").toString(), server.url("/search").toString()).fetch(RetailerRequest("04109"))
             assertEquals(1, result.offers.size)
             assertTrue(result.preserveMissingOffers)
             assertFalse(result.paginationComplete)
             assertTrue(result.sourceWarnings.isNotEmpty())
         }
+    }
+
+    @Test fun `changed total restarts from offset zero and replaces the interrupted result`() = runTest {
+        server.enqueue(MockResponse().setBody("""<script>{"apiKey":"a","clientKey":"c"}</script>"""))
+        fun page(total: Int, id: String) = MockResponse().setBody("""
+            {"totalResults":$total,"results":[{"id":"$id","product":{"name":"Fixture $id"},"price":1}]}
+        """.trimIndent())
+        listOf(page(2, "stale"), page(3, "changed"), page(2, "fresh"), page(2, "last"))
+            .forEach(server::enqueue)
+        val result = MarktguruProvider("Lidl", OkHttpClient(), server.url("/home").toString(), server.url("/search").toString())
+            .fetch(RetailerRequest("04109"))
+        assertEquals(listOf("fresh", "last"), result.offers.map { it.externalId })
+        assertTrue(result.paginationComplete)
+        server.takeRequest()
+        assertEquals(listOf("0", "1", "0", "1"), List(4) { server.takeRequest().requestUrl?.queryParameter("offset") })
     }
 
     @Test fun `keeps only offers valid today instead of mixing future leaflet weeks`() = runTest {

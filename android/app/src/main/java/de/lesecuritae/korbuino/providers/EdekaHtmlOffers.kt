@@ -32,6 +32,13 @@ internal object EdekaHtmlOffers {
             val labels = dialog.select("span.sr-only").map { it.text().trim() }
             val prices = labels.mapNotNull { cash.find(it)?.groupValues?.get(1)?.let(ProviderParsing::price) }.distinct()
             val members = labels.mapNotNull { app.find(it)?.groupValues?.get(1)?.let(ProviderParsing::price) }.distinct()
+            if (prices.isEmpty()) {
+                val priceLabel = (labels.toSet() - setOf("Dialog schließen", "Angebot:")).singleOrNull()
+                if (priceLabel != null && app.containsMatchIn(priceLabel)) return@mapNotNull null
+                val variant = item["promotion_variant"]?.jsonPrimitive?.contentOrNull
+                if (item["promotion_item_price"]?.jsonPrimitive?.contentOrNull == null &&
+                    variant in setOf("LABEL_ONLY", "LOYALITY_PROMOTION")) return@mapNotNull null
+            }
             check(prices.size == 1 && prices.single() > 0 && members.size <= 1) { "EDEKA: öffentlicher Kassenpreis nicht eindeutig" }
             val description = dialog.selectFirst("p.line-clmap-2")?.text().orEmpty()
             val image = dialog.select("img[src]").firstOrNull { it.absUrl("src").startsWith("https://offer-images.api.edeka/") && !it.attr("src").contains("LOG_") }?.absUrl("src")
