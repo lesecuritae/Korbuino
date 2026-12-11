@@ -16,6 +16,10 @@ from ..models import ToolError, PartialOffers
 MAX_PAGES = 50
 
 
+class _ChangedSearchTotal(ToolError):
+    pass
+
+
 class SearchPage(list):
     """Raw rows plus optional source-declared total; remains list-compatible."""
     def __init__(self, rows, total_results=None):
@@ -165,7 +169,7 @@ class MarktguruClient:
         total = getattr(page, "total_results", None)
         if total is not None:
             if expected_total is not None and total != expected_total:
-                raise ToolError("Marktguru Gesamtzahl hat sich während des Abrufs verändert")
+                raise _ChangedSearchTotal("Marktguru Gesamtzahl hat sich während des Abrufs verändert")
             expected_total = total
         if expected_total is not None and (offset + len(page) > expected_total or (not page and offset < expected_total)):
             raise ToolError("Marktguru Teilantwort: angekündigte Treffer fehlen oder Gesamtzahl widersprüchlich")
@@ -177,9 +181,28 @@ class MarktguruClient:
         query_text: str,
         headers: dict[str, str],
     ) -> list[dict[str, Any]]:
+        first, total_changed = self._fetch_query_once(postal_code, query_text, headers)
+        if not total_changed:
+            return first
+
+        try:
+            retry, _ = self._fetch_query_once(postal_code, query_text, headers)
+        except Exception:
+            return first
+        if not retry.note or len(retry) > len(first):
+            return retry
+        return first
+
+    def _fetch_query_once(
+        self,
+        postal_code: str,
+        query_text: str,
+        headers: dict[str, str],
+    ) -> tuple[PartialOffers, bool]:
         collected: dict[str, dict[str, Any]] = {}
         offset = 0
         note = ""
+        total_changed = False
         expected_total = None
         for page_number in range(MAX_PAGES):
             try:
@@ -187,6 +210,7 @@ class MarktguruClient:
             except Exception as exc:
                 if not collected:
                     raise
+                total_changed = isinstance(exc, _ChangedSearchTotal)
                 # Keep what earlier pages delivered, but never present the term as complete.
                 note = f"Seite {page_number + 1} fehlgeschlagen ({type(exc).__name__}: {exc}); Ergebnis unvollständig"
                 break
@@ -205,7 +229,7 @@ class MarktguruClient:
                 break
         else:
             note = f"Seitenlimit ({MAX_PAGES}) erreicht; Ergebnis möglicherweise unvollständig"
-        return PartialOffers(collected.values(), note)
+        return PartialOffers(collected.values(), note), total_changed
 
     def _clear_credentials(self) -> None:
         with self._credentials_lock:

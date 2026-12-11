@@ -10,6 +10,8 @@ from datetime import date, datetime
 from typing import Any, Callable
 from urllib.parse import quote, urljoin, urlsplit
 
+from bs4 import BeautifulSoup
+
 from ..common import (
     build_match_key,
     clean_description,
@@ -32,6 +34,9 @@ from ..models import Offer, ToolError, PartialOffers
 
 
 MarketFilter = Callable[[dict[str, Any]], bool]
+PUBLIC_ORIGIN = "https://www.edeka.de"
+PUBLIC_SEARCH = f"{PUBLIC_ORIGIN}/maerkte/suche/"
+PUBLIC_OFFER_PATH = re.compile(r"/maerkte/([0-9]+)/angebote/?")
 
 
 class OfficialEdekaSource:
@@ -152,6 +157,8 @@ class OfficialEdekaSource:
             params={"size": 100, "searchstring": postal_code},
             timeout=self.timeout_seconds,
         )
+        if response.status_code in {404, 410}:
+            return self._public_candidates(session, postal_code, retailer)
         if response.status_code != 200:
             raise ToolError(f"{retailer} Marktsuche HTTP {response.status_code}")
         try:
@@ -192,6 +199,47 @@ class OfficialEdekaSource:
                 market_url = "https://www.edeka.de/marktsuche.jsp"
             candidates.append((market_id, market_label, market_url))
         return candidates
+
+    def _public_candidates(
+        self, session: Any, postal_code: str, retailer: str
+    ) -> list[tuple[str, str, str]]:
+        term = f"{postal_code} Marktkauf" if retailer == "Marktkauf" else postal_code
+        response = session.get(PUBLIC_SEARCH, params={"suchbegriff": term}, timeout=self.timeout_seconds)
+        if response.status_code != 200:
+            raise ToolError(f"{retailer} Öffentliche Marktsuche HTTP {response.status_code}")
+        final = urlsplit(response.url)
+        if final.scheme != "https" or final.netloc != "www.edeka.de" or final.path != "/maerkte/suche/":
+            raise ToolError(f"{retailer}: unerwartete Weiterleitung der öffentlichen Marktsuche")
+        if len(response.content) > 5_000_000:
+            raise ToolError(f"{retailer}: öffentliche Marktsuche ist zu groß")
+
+        page = BeautifulSoup(response.text, "html.parser")
+        query = page.select_one('#local-search input[name="term"]')
+        if query is None or clean_text(query.get("value")).casefold() != term.casefold():
+            raise ToolError(f"{retailer}: öffentliche Marktsuche bestätigte den Suchbegriff nicht")
+
+        candidates: dict[str, tuple[str, str, str]] = {}
+        for card in page.select("#search-results-markets-list > li disclosure-panel[data-tracking-event]"):
+            address = card.select_one("address")
+            if address is None or not re.search(rf",\s*{re.escape(postal_code)}\s", address.get_text(" ", strip=True)):
+                continue
+            try:
+                event, market = json.loads(card["data-tracking-event"])
+                label = clean_text(market["market_name"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            if event != "select_market" or not label or ("marktkauf" in label.casefold()) != (retailer == "Marktkauf"):
+                continue
+            for link in card.select('a[href^="/maerkte/"]'):
+                path = link["href"]
+                match = PUBLIC_OFFER_PATH.fullmatch(path)
+                if match:
+                    market_id = match[1]
+                    candidates.setdefault(market_id, (market_id, label, PUBLIC_ORIGIN + path.rstrip("/") + "/"))
+                    break
+        if not candidates:
+            raise ToolError(f"{retailer} fand für PLZ {postal_code} keinen nutzbaren Markt")
+        return list(candidates.values())[:self.MAX_MARKET_CANDIDATES]
 
     def _select_market(
         self,
@@ -310,11 +358,13 @@ class OfficialEdekaSource:
         External Marktkauf domains keep their existing adapter. A global EDEKA
         offer page or a different branch is not an enrichment for this market.
         """
-        from bs4 import BeautifulSoup
-        from .edeka_html import parse_market_offers
         parsed = urlsplit(market_url)
-        if parsed.scheme != "https" or parsed.hostname != "www.edeka.de" or not parsed.path.startswith(("/eh/", "/maerkte/")):
+        if parsed.scheme != "https" or parsed.netloc != "www.edeka.de" or not parsed.path.startswith(("/eh/", "/maerkte/")):
             return None
+        if match := PUBLIC_OFFER_PATH.fullmatch(parsed.path):
+            if match[1] != market_id:
+                raise ToolError("EDEKA: Angebotslink verweist auf anderen Markt")
+            return self._read_public_offers(session, market_url, market_id, retailer, target)
         response = session.get(quote(market_url, safe=":/?=&%"), timeout=self.timeout_seconds)
         if response.status_code != 200:
             raise ToolError(f"EDEKA Marktseite HTTP {response.status_code}")
@@ -331,12 +381,16 @@ class OfficialEdekaSource:
                 and urlsplit(urljoin(market_url, a["href"])).scheme == "https"}
         if len(urls) != 1:
             raise ToolError("EDEKA: kein eindeutiger Angebotslink des gewählten Marktes")
-        url = next(iter(urls))
+        return self._read_public_offers(session, next(iter(urls)), market_id, retailer, target)
+
+    def _read_public_offers(self, session: Any, url: str, market_id: str, retailer: str, target: date) -> list[Offer]:
+        from .edeka_html import parse_market_offers
+
         response = session.get(url, timeout=self.timeout_seconds)
         if response.status_code != 200:
             raise ToolError(f"EDEKA Marktangebote HTTP {response.status_code}")
         final = urlsplit(getattr(response, "url", url))
-        if final.scheme != "https" or final.hostname != "www.edeka.de" or final.path.rstrip("/") != urlsplit(url).path.rstrip("/"):
+        if final.scheme != "https" or final.netloc != "www.edeka.de" or final.path.rstrip("/") != urlsplit(url).path.rstrip("/"):
             raise ToolError("EDEKA: Angebotsseite verweist auf anderen Markt")
         text = getattr(response, "text", "")
         if not isinstance(text, str) or len(text) > 5_000_000:
@@ -365,19 +419,21 @@ class OfficialEdekaSource:
         problems: list[str] = []
         for market_id, market_label, market_url in candidates:
             legacy_error = None
-            try:
-                offers, raw_count, skipped_zero = self._load_offers(
-                    session,
-                    retailer=retailer,
-                    market_id=market_id,
-                    market_url=market_url,
-                    reference_date=reference_date,
-                )
-            except Exception as exc:
-                # The selected public market page can still be readable when
-                # the old JSON endpoint fails. No alternate market is invented.
-                legacy_error = exc
-                offers, raw_count, skipped_zero = [], 0, 0
+            offers, raw_count, skipped_zero = [], 0, 0
+            public_offer_url = market_url.startswith(PUBLIC_ORIGIN + "/") and PUBLIC_OFFER_PATH.fullmatch(
+                urlsplit(market_url).path
+            )
+            if not public_offer_url:
+                try:
+                    offers, raw_count, skipped_zero = self._load_offers(
+                        session,
+                        retailer=retailer,
+                        market_id=market_id,
+                        market_url=market_url,
+                        reference_date=reference_date,
+                    )
+                except Exception as exc:
+                    legacy_error = exc
 
             note = ""
             try:
@@ -387,7 +443,7 @@ class OfficialEdekaSource:
                     offers = self.preserve_offer_ids(offers, modern)
                     raw_count, skipped_zero = len(modern), 0
             except Exception as exc:
-                note = f"Öffentliche Marktanzeige nicht abgeglichen; API-Angebote beibehalten: {exc}"
+                note = f"Öffentliche Marktangebote fehlgeschlagen: {exc}"
             if offers and retailer == "Marktkauf":
                 try:
                     offers = self._enrich_market_quantities(session, market_url, offers)

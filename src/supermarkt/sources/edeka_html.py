@@ -37,6 +37,14 @@ def _offer_from_dialog(dialog, source_url: str, retailer: str, market_id: str, s
     labels = [clean_text(n.get_text(" ", strip=True)) for n in dialog.select("span.sr-only")]
     cash = {parse_number(m[1]) for text in labels if (m := CASH.match(text))}
     app = {parse_number(m[1]) for text in labels if (m := APP.match(text))}
+    if not cash:
+        price_labels = set(labels) - {"Dialog schließen", "Angebot:"}
+        if len(price_labels) == 1 and APP.match(next(iter(price_labels))):
+            return None
+        if item.get("promotion_item_price") is None and item.get("promotion_variant") in {
+            "LABEL_ONLY", "LOYALITY_PROMOTION"
+        }:
+            return None
     if len(cash) != 1 or None in cash or len(app) > 1:
         raise ToolError("EDEKA: öffentlicher Kassenpreis nicht eindeutig; kein App-/UVP-Ersatz")
     price = next(iter(cash))

@@ -9,7 +9,7 @@ import pytest
 
 from supermarkt.common import deduplicate_offers, normalize_pack
 from supermarkt.models import ToolError, offer_from_dict, offer_to_dict
-from supermarkt.sources.edeka import OfficialEdekaSource
+from supermarkt.sources.edeka import PUBLIC_SEARCH, OfficialEdekaSource, OfficialMarktkaufSource
 from supermarkt.sources.edeka_html import parse_market_offers
 
 HTML = (Path(__file__).parent / "fixtures/offer_coverage/edeka_romano_offers.html").read_text()
@@ -65,6 +65,58 @@ def test_modern_reader_uses_only_the_selected_markets_unique_offers_link():
         "https://www.edeka.de/eh/fixture/index.jsp", "12145", "EDEKA", DAY)
     assert len(offers) == 9 and session.calls[-1] == URL
     assert OfficialEdekaSource()._load_public_market(session,"https://unrelated.example/", "x", "EDEKA", DAY) is None
+
+
+@pytest.mark.parametrize(("source_type", "retailer", "term", "market_id"), [
+    (OfficialEdekaSource, "EDEKA", "12145", "070696"),
+    (OfficialMarktkaufSource, "Marktkauf", "12145 Marktkauf", "070697"),
+])
+def test_retired_market_api_uses_public_postal_search_and_market_offers(
+    monkeypatch, source_type, retailer, term, market_id
+):
+    source = source_type()
+    calls = []
+
+    def card(label, postal, market):
+        tracking = json.dumps(["select_market", {"market_name": label}])
+        return (
+            f"<li><disclosure-panel data-tracking-event='{tracking}'>"
+            f"<address>Teststraße 1, {postal} Berlin</address>"
+            f'<a href="/maerkte/{market}/angebote">Alle Angebote</a>'
+            "</disclosure-panel></li>"
+        )
+
+    search = (
+        f'<form id="local-search"><input name="term" value="{term}"></form>'
+        '<ul id="search-results-markets-list">'
+        + card("Marktkauf falsche PLZ", "12146", "070698")
+        + card("EDEKA Romano", "12145", "070696")
+        + card("Marktkauf Beispiel", "12145", "070697")
+        + "</ul>"
+    )
+    offers_url = f"https://www.edeka.de/maerkte/{market_id}/angebote/"
+
+    def get(url, params=None, **_kwargs):
+        calls.append(url)
+        if url == source.MARKET_API:
+            return SimpleNamespace(status_code=404)
+        if url == PUBLIC_SEARCH:
+            assert params == {"suchbegriff": term}
+            return SimpleNamespace(status_code=200, url=url, text=search, content=search.encode())
+        assert url == offers_url
+        # The public catalogue can contain app-only offers alongside checkout prices.
+        html = HTML.replace('<span class="sr-only">Festpreis von 1.29€</span>', "", 1)
+        return SimpleNamespace(status_code=200, url=url, text=html)
+
+    monkeypatch.setattr(source, "_session", lambda: SimpleNamespace(get=get))
+    monkeypatch.setattr("supermarkt.sources.edeka.offer_week_reference", lambda _: DAY)
+    offers = source.load("12145")
+
+    assert len(offers) == 8
+    assert all(o.retailer == retailer and o.source_url == offers_url for o in offers)
+    assert all(o.name != "Meggle Feine Butter oder Streichzart" for o in offers)
+    assert source.last_market_id == market_id
+    assert calls == [source.MARKET_API, PUBLIC_SEARCH, offers_url]
 
 
 def test_reverse_base_price_is_not_an_additional_package():
