@@ -79,6 +79,10 @@ class SourceLoader:
             "Lidl": self.kaufda_lidl,
             "ALDI Nord": KaufdaRetailerSource(http, "ALDI Nord", "ALDI Nord", "Aldi-Nord", use_viewer=True),
         }
+        self.kaufda_weekly_fallbacks = {
+            "EDEKA": KaufdaRetailerSource(http, "EDEKA", "EDEKA", "EDEKA", regional_route="p-r107"),
+            "Marktkauf": KaufdaRetailerSource(http, "Marktkauf", "Marktkauf", "Marktkauf", regional_route="p-r60"),
+        }
         self.kaufda_mueller = KaufdaRetailerSource(http, "Müller", "Müller", "Mueller", use_viewer=True)
         self.official_dm = OfficialDmSource(http)
         self.official_marktkauf = OfficialMarktkaufSource(TIMEOUT_SECONDS)
@@ -693,6 +697,32 @@ class SourceLoader:
             store_warnings.append(
                 f"{name}: offizielle Quelle war nicht verfügbar; Marktguru wurde als Fallback verwendet."
             )
+
+        for name, source in getattr(self, "kaufda_weekly_fallbacks", {}).items():
+            if name not in fallback_names or final_by_retailer.get(name):
+                continue
+            try:
+                locality, coordinates = self.locator.verified_location(postal_code)
+                regional = source.load_regional(locality, target_date, coordinates)
+            except Exception as exc:
+                request_errors.append(f"{name} KaufDA-Ortsprospekt: {type(exc).__name__}: {exc}")
+                continue
+            if regional:
+                final_by_retailer[name] = regional
+                source_states[name] = "KaufDA-Ortsprospekt"
+                store_warnings.append(f"{name}: KaufDA-Ortsprospekt für {locality}. Filialgeltung und Bestand offen.")
+
+        national_edeka = getattr(getattr(self, "official_edeka", None), "load_national", None)
+        if national_edeka and "EDEKA" in fallback_names and not final_by_retailer.get("EDEKA"):
+            try:
+                general_offers = national_edeka(target_date)
+            except Exception as exc:
+                request_errors.append(f"EDEKA-Superknüller: {type(exc).__name__}: {exc}")
+            else:
+                if general_offers:
+                    final_by_retailer["EDEKA"] = general_offers
+                    source_states["EDEKA"] = "EDEKA-Superknüller"
+                    store_warnings.append(general_offers[0].coverage_note)
 
         if "Globus" in globus_image_enrichment and "Globus" in final_by_retailer:
             enriched, image_count = self._enrich_globus_images(final_by_retailer["Globus"], marktguru_mapped)

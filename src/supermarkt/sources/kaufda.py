@@ -185,12 +185,16 @@ class KaufdaRetailerSource:
     MAX_RESPONSE = 3_000_000
     MAX_VIEWER_RESPONSE = 6_000_000
 
-    def __init__(self, http: HttpClient, retailer: str, publisher_name: str, slug: str, use_viewer: bool = False) -> None:
+    def __init__(
+        self, http: HttpClient, retailer: str, publisher_name: str, slug: str,
+        use_viewer: bool = False, *, regional_route: str = "",
+    ) -> None:
         self.http = http
         self.retailer = retailer
         self.publisher_name = publisher_name
         self.slug = slug
         self.use_viewer = use_viewer
+        self.regional_route = regional_route
 
     @property
     def url(self) -> str:
@@ -204,7 +208,7 @@ class KaufdaRetailerSource:
         if self.use_viewer:
             # Das ganze Prospekt (deutlich mehr als die Hervorhebungen der Händlerseite); ein Fehler fällt auf die Seite zurück.
             try:
-                viewer = self._viewer_offers(text, target)
+                viewer = self._viewer_offers(self._brochure_ids(text, target=target), target)
             except (ToolError, ValueError, KeyError, TypeError):
                 viewer = []
             if viewer:
@@ -226,7 +230,9 @@ class KaufdaRetailerSource:
         page = payload.decode("utf-8", errors="replace")
         if not self._brochure_ids(page, require_publisher=True):
             raise ToolError(f"KaufDA-{self.retailer}: kein eigener Händlerprospekt verfügbar")
-        offers = self._viewer_offers(page, target, self.url, coordinates)
+        offers = self._viewer_offers(
+            self._brochure_ids(page, require_publisher=True, target=target), target, self.url, coordinates,
+        )
         dated = [o for o in offers if o.valid_from and o.valid_until]
         if not dated:
             raise ToolError(f"KaufDA-{self.retailer}: keine datierten Angebote für die Zielwoche")
@@ -296,6 +302,8 @@ class KaufdaRetailerSource:
         """
         if not clean_text(locality):
             raise ToolError(f"KaufDA-{self.retailer}: Ort nicht bestätigt")
+        if self.regional_route:
+            return self._load_city_viewer(locality, target, coordinates)
         payload = self.http.get_bytes(self.url, {"Accept": "text/html"})
         if len(payload) > self.MAX_RESPONSE:
             raise ToolError("KaufDA-Händlerseite überschreitet das Größenlimit")
@@ -314,7 +322,34 @@ class KaufdaRetailerSource:
         regional_url, text = verified[0]
         if not self._brochure_ids(text, require_publisher=True):
             raise ToolError(f"KaufDA-{self.retailer}: kein regionaler Prospekt verfügbar")
-        return self._viewer_offers(text, target, regional_url, coordinates)
+        return self._viewer_offers(
+            self._brochure_ids(text, require_publisher=True, target=target), target, regional_url, coordinates,
+        )
+
+    def _load_city_viewer(self, locality: str, target: date | None, coordinates: tuple[float, float] | None) -> list[Offer]:
+        if coordinates is None:
+            raise ToolError(f"KaufDA-{self.retailer}: Ortskoordinaten nicht bestätigt")
+        city = quote(clean_text(locality).translate(str.maketrans({
+            "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue",
+        })).replace(" ", "-"), safe="-")
+        url = f"https://www.kaufda.de/{city}/{quote(self.slug, safe='-')}/{self.regional_route}"
+        payload = self.http.get_bytes(url, {"Accept": "text/html"})
+        if len(payload) > self.MAX_RESPONSE:
+            raise ToolError("KaufDA-Ortsseite überschreitet das Größenlimit")
+        node = BeautifulSoup(payload, "html.parser").select_one("script#__NEXT_DATA__")
+        try:
+            info = json.loads(node.string)["props"]["pageProps"]["pageInformation"]
+            place, publisher = info["location"], info["publisher"]
+            groups = {"viewer": info["brochures"]["viewer"]}
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise ToolError(f"KaufDA-{self.retailer}: Ortsprospekt nicht bestätigt") from exc
+        if (not isinstance(place, dict) or not isinstance(publisher, dict) or place.get("countryCode") != "DE"
+                or self._city_key(place.get("city")) != self._city_key(locality)
+                or clean_text(publisher.get("name")).casefold() != self.publisher_name.casefold()):
+            raise ToolError(f"KaufDA-{self.retailer}: Orts- oder Händlerzuordnung nicht bestätigt")
+        ids = self._select_brochures(groups, True, target)
+        offers = self._viewer_offers(ids, target, url, coordinates)
+        return [offer for offer in offers if offer.valid_from and offer.valid_until]
 
     def _collect_brochure_candidates(self, groups: dict[str, Any], require_publisher: bool) -> dict[str, dict[str, Any]]:
         candidates: dict[str, dict[str, Any]] = {}
@@ -370,6 +405,9 @@ class KaufdaRetailerSource:
             return []
         if not isinstance(groups, dict):
             raise ToolError("KaufDA Prospektgruppen haben ein unerwartetes Format")
+        return self._select_brochures(groups, require_publisher, target)
+
+    def _select_brochures(self, groups: dict[str, Any], require_publisher: bool, target: date | None) -> list[str]:
         candidates = self._collect_brochure_candidates(groups, require_publisher)
         if target is not None:
             candidates = self._filter_brochures_for_target(candidates, target)
@@ -377,10 +415,12 @@ class KaufdaRetailerSource:
             raise ToolError("KaufDA Prospektlimit überschritten; Auswahl nicht vollständig")
         return list(candidates)
 
-    def _viewer_offers(self, page: str, target: date | None, source_url: str = "", coordinates: tuple[float, float] | None = None) -> list[Offer]:
+    def _viewer_offers(
+        self, ids: list[str], target: date | None, source_url: str = "",
+        coordinates: tuple[float, float] | None = None,
+    ) -> list[Offer]:
         offers: list[Offer] = []
         query = self.VIEWER_QUERY if coordinates is None else {"partner": "kaufda_web", "lat": str(coordinates[0]), "lng": str(coordinates[1])}
-        ids = self._brochure_ids(page, require_publisher=bool(source_url), target=target)
         if source_url and not ids:
             raise ToolError(f"KaufDA-{self.retailer}: kein eigener Prospekt für die angefragte Woche")
         for brochure in ids:

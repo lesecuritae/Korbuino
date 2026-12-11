@@ -42,14 +42,17 @@ class ProviderRegistry(private val providers: List<RetailerProvider>) {
                 FallbackRetailerProvider(
                     EdekaProvider(http),
                     FallbackRetailerProvider(
-                        KaufdaRetailerProvider("edeka", "EDEKA", "EDEKA", "Edeka", http),
+                        KaufdaRetailerProvider("edeka", "EDEKA", "EDEKA", "EDEKA", http, regionalViewer = true, regionalRoute = "p-r107"),
                         MarktguruProvider("EDEKA", http, providerId = "edeka", providerDisplayName = "EDEKA"),
                     ),
                     surfacePrimaryFailureWhenFallbackEmpty = true,
                 ),
                 FallbackRetailerProvider(
                     EdekaProvider(http, marktkauf = true),
-                    MarktguruProvider("Marktkauf", http, providerId = "marktkauf", providerDisplayName = "Marktkauf"),
+                    FallbackRetailerProvider(
+                        KaufdaRetailerProvider("marktkauf", "Marktkauf", "Marktkauf", "Marktkauf", http, regionalViewer = true, regionalRoute = "p-r60"),
+                        MarktguruProvider("Marktkauf", http, providerId = "marktkauf", providerDisplayName = "Marktkauf"),
+                    ),
                 ),
                 MarketGateProvider(HtmlFlyerProvider("holab", "HOL'AB!", "https://holab.de/angebote", http), confirmsAbsence = false, hasMarket = HolabMarkets(http)::hasMarket),
                 // trinkgut has no public API the app can use. Marktguru lists its offers

@@ -38,7 +38,7 @@ class KaufdaRetailerProvider(
     private val viewerBaseUrl: String = "https://content-viewer-be.kaufda.de",
     private val geocodeUrl: String = "https://nominatim.openstreetmap.org/search",
     private val publisherViewer: Boolean = false,
-
+    private val regionalRoute: String? = null,
 ) : RetailerProvider {
     private val json = Json { ignoreUnknownKeys = true }
     private val sourceUrl get() = "$baseUrl/Geschaefte/$publisherSlug"
@@ -46,8 +46,8 @@ class KaufdaRetailerProvider(
 
     override suspend fun fetch(request: RetailerRequest): ProviderResult = withContext(Dispatchers.IO) {
         require(request.postalCode.matches(Regex("^\\d{5}$"))) { "Ungültige PLZ" }
-        val html = read(sourceUrl)
         check(!(regionalViewer && publisherViewer)) { "KaufDA: widersprüchlicher Prospektmodus" }
+        val html = if (regionalRoute == null) read(sourceUrl) else ""
         if (regionalViewer || publisherViewer) fetchRegionalViewer(html, request) else parse(html, request.week)
     }
 
@@ -122,6 +122,11 @@ class KaufdaRetailerProvider(
         val location = json.parseToJsonElement(read(geo.toString())).jsonArray.firstOrNull()?.jsonObject
             ?: error("KaufDA Ort nicht bestätigt")
         val address = location["address"]?.jsonObject ?: error("KaufDA Ort fehlt")
+        if (regionalRoute != null) {
+            check(address.text("postcode") == request.postalCode && address.text("country_code") == "de") {
+                "KaufDA: PLZ nicht bestätigt"
+            }
+        }
         val lat = location.text("lat")?.toDoubleOrNull()?.takeIf { it in -90.0..90.0 } ?: error("KaufDA Breite fehlt")
         val lon = location.text("lon")?.toDoubleOrNull()?.takeIf { it in -180.0..180.0 } ?: error("KaufDA Länge fehlt")
         val city = sequenceOf("city", "town", "municipality", "village").mapNotNull { address.text(it) }.firstOrNull()
@@ -151,7 +156,16 @@ class KaufdaRetailerProvider(
         }
         var regionalUrl = sourceUrl
         var regionalHtml = home
-        if (!publisherViewer) {
+        if (regionalRoute != null) {
+            val citySlug = city.replace(" ", "-").replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+                .replace("ß", "ss").replace("Ä", "Ae").replace("Ö", "Oe").replace("Ü", "Ue")
+            regionalUrl = baseUrl.toHttpUrl().newBuilder()
+                .addPathSegment(citySlug)
+                .addPathSegment(publisherSlug)
+                .addPathSegment(regionalRoute)
+                .build().toString()
+            regionalHtml = read(regionalUrl)
+        } else if (!publisherViewer) {
             val exact = candidates.filter { it.second }
             check(candidates.isNotEmpty()) { "KaufDA: kein bestätigter Ortsprospekt für $city" }
             check(exact.isNotEmpty() || candidates.size <= 4) { "KaufDA: Ortsnamen mehrdeutig" }
@@ -174,10 +188,21 @@ class KaufdaRetailerProvider(
         }
         val doc = Jsoup.parse(regionalHtml, regionalUrl)
         val payload = doc.selectFirst("script#__NEXT_DATA__")?.data() ?: error("KaufDA Prospektdaten fehlen")
-        val groups = json.parseToJsonElement(payload).jsonObject["props"]?.jsonObject
-            ?.get("pageProps")?.jsonObject?.get("pageInformation")?.jsonObject?.get("brochures")?.jsonObject
+        val information = json.parseToJsonElement(payload).jsonObject["props"]?.jsonObject
+            ?.get("pageProps")?.jsonObject?.get("pageInformation")?.jsonObject
             ?: error("KaufDA Prospektformat unbekannt")
-        val ids = selectedBrochures(groups, request.week)
+        val groups = information["brochures"] as? JsonObject ?: error("KaufDA Prospektformat unbekannt")
+        val brochureGroups = if (regionalRoute != null) {
+            val place = information["location"] as? JsonObject
+            val publisher = information["publisher"] as? JsonObject
+            check(place?.text("countryCode") == "DE" &&
+                cityKey(place.text("city").orEmpty()) == cityKey(city) &&
+                publisher?.text("name").equals(publisherName, ignoreCase = true)) {
+                "KaufDA: Orts- oder Händlerzuordnung nicht bestätigt"
+            }
+            JsonObject(groups.filterKeys { it == "viewer" })
+        } else groups
+        val ids = selectedBrochures(brochureGroups, request.week)
         check(ids.isNotEmpty()) { "KaufDA: kein regionaler Prospekt verfügbar" }
         val products = linkedMapOf<String, ProductEntity>()
         val offers = linkedMapOf<String, OfferEntity>()
@@ -231,8 +256,13 @@ class KaufdaRetailerProvider(
             }
         }
         check(!publisherViewer || offers.isNotEmpty()) { "KaufDA: keine datierten Händlerangebote für die Zielwoche" }
-        return ProviderResult(products.values.toList(), offers.values.toList(), sourceWarnings = if (publisherViewer)
-            listOf("$displayName: datierter Händlerprospekt; Filialgeltung und lokaler Bestand nicht bestätigt.") else emptyList())
+        val warnings = when {
+            regionalRoute != null -> listOf("$displayName: KaufDA-Ortsprospekt für $city. Filialgeltung und Bestand offen.")
+            publisherViewer -> listOf("$displayName: datierter Händlerprospekt; Filialgeltung und lokaler Bestand nicht bestätigt.")
+            else -> emptyList()
+        }
+        return ProviderResult(products.values.toList(), offers.values.toList(), sourceWarnings = warnings,
+            preserveMissingOffers = regionalRoute != null)
     }
 
     private fun selectedBrochures(groups: JsonObject, week: OfferWeek): List<String> {

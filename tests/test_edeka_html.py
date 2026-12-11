@@ -6,10 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from bs4 import BeautifulSoup
 
 from supermarkt.common import deduplicate_offers, normalize_pack
 from supermarkt.models import ToolError, offer_from_dict, offer_to_dict
-from supermarkt.sources.edeka import PUBLIC_SEARCH, OfficialEdekaSource, OfficialMarktkaufSource
+from supermarkt.sources.edeka import NATIONAL_OFFERS, PUBLIC_SEARCH, OfficialEdekaSource, OfficialMarktkaufSource
 from supermarkt.sources.edeka_html import parse_market_offers
 
 HTML = (Path(__file__).parent / "fixtures/offer_coverage/edeka_romano_offers.html").read_text()
@@ -122,6 +123,38 @@ def test_retired_market_api_uses_public_postal_search_and_market_offers(
 def test_reverse_base_price_is_not_an_additional_package():
     assert normalize_pack("250 ml 23,96 € /1 l") == "250ml"
     assert normalize_pack("500 g (€ 3.98 / 1 kg)") == "500g"
+
+
+def test_national_campaign_keeps_only_central_offers_and_marks_scope(monkeypatch):
+    page = BeautifulSoup(HTML, "html.parser")
+    for dialog in page.select("dialog[data-tracking-event]"):
+        event = json.loads(dialog["data-tracking-event"])
+        name = event[1]["promotion_item_name"]
+        event[1]["promotion_variant"] = "WITH PRICE"
+        if name in {"Meggle Feine Butter oder Streichzart", "Red Bull Energy Drink"}:
+            event[1]["promotion_variant"] = "NATIONAL"
+        if name == "Red Bull Energy Drink":
+            start_label = page.new_tag("span")
+            start_label.string = "ab 12.11."
+            dialog.append(start_label)
+        dialog["data-tracking-event"] = json.dumps(event)
+    html = str(page)
+    source = OfficialEdekaSource()
+
+    def get(url, **_kwargs):
+        assert url == NATIONAL_OFFERS
+        return SimpleNamespace(status_code=200, url=url, text=html)
+
+    monkeypatch.setattr(source, "_session", lambda: SimpleNamespace(get=get))
+    offers = source.load_national(DAY)
+    assert len(offers) == 1
+    butter = offers[0]
+    assert butter.price == 1.29 and butter.source_url == NATIONAL_OFFERS
+    assert not butter.benefits and not butter.comparison_eligible
+    assert "teilnehmende Märkte" in butter.coverage_note
+    red_bull = next(o for o in source.load_national(date(2026, 11, 12)) if o.name == "Red Bull Energy Drink")
+    assert red_bull.valid_from == "2026-11-12"
+    assert source.load_national(date(2026, 11, 16)) == []
 
 
 def test_actual_loose_produce_bundle_keeps_single_and_group_checkout_totals():

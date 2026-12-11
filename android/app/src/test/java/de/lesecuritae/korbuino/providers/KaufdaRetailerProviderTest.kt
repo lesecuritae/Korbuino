@@ -44,4 +44,39 @@ class KaufdaRetailerProviderTest {
         assertTrue(result.offers.single().imageUrl.orEmpty().contains("SEO-offer"))
         assertEquals("CELLULAR Power Serum", result.products.single().name)
     }
+
+    @Test fun `city fallback loads only the brochure selected for that place`() = runTest {
+        server.enqueue(MockResponse().setBody("""
+            [{"lat":"52.02","lon":"8.61","address":{"country_code":"de","postcode":"33719","city":"Bielefeld"}}]
+        """.trimIndent()))
+        server.enqueue(MockResponse().setBody("""
+            <script id="__NEXT_DATA__">{"props":{"pageProps":{"pageInformation":{
+              "location":{"countryCode":"DE","city":"Bielefeld"},"publisher":{"name":"Marktkauf"},
+              "brochures":{"viewer":[{"id":"1234567890","publisher":{"name":"Marktkauf"}}],
+                 "publisher":[{"id":"9876543210","publisher":{"name":"Marktkauf"}}]}
+            }}}}</script>
+        """.trimIndent()))
+        server.enqueue(MockResponse().setBody("""
+            {"contents":[{"offers":[{"content":{
+              "id":"kaffee","type":"offer","products":[{"name":"Kaffee"}],
+              "deals":[{"type":"SALES_PRICE","min":4.99}],
+              "publicationProfiles":[{"validity":{"startDate":"2026-09-07T00:00:00Z","endDate":"2026-09-12T20:00:00Z"}}]
+            }}]}]}
+        """.trimIndent()))
+        val base = server.url("/").toString().trimEnd('/')
+        val provider = KaufdaRetailerProvider(
+            "marktkauf", "Marktkauf", "Marktkauf", "Marktkauf", OkHttpClient(), base,
+            now = { Instant.parse("2026-09-12T10:00:00Z") },
+            regionalViewer = true, viewerBaseUrl = base, geocodeUrl = "$base/search", regionalRoute = "p-r60",
+        )
+
+        val result = provider.fetch(RetailerRequest("33719"))
+
+        assertEquals(499, result.offers.single().priceCents)
+        assertTrue(result.preserveMissingOffers)
+        assertTrue(result.sourceWarnings.single().contains("Bielefeld"))
+        assertEquals("33719", server.takeRequest().requestUrl?.queryParameter("postalcode"))
+        assertEquals("/Bielefeld/Marktkauf/p-r60", server.takeRequest().path)
+        assertEquals("/v1/brochures/1234567890/pages", server.takeRequest().requestUrl?.encodedPath)
+    }
 }

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -17,13 +17,19 @@ from ..models import LoyaltyBenefit, Offer, ToolError
 PERIOD = re.compile(r"Gültig\s+vom\s+(\d{2}\.\d{2}\.\d{4})\s+bis\s+zum\s+(\d{2}\.\d{2}\.\d{4})", re.I)
 CASH = re.compile(r"^(?:Festpreis|Rabattierter Preis)\s+von\s+(\d+[.,]\d{2})\s*€", re.I)
 APP = re.compile(r"^App Preis\s+von\s+(\d+[.,]\d{2})\s*€", re.I)
+START_LABEL = re.compile(r"ab\s+(\d{1,2})\.\s*(\d{1,2})\.(?:\s*(\d{4}))?", re.I)
 
 
-def _offer_from_dialog(dialog, source_url: str, retailer: str, market_id: str, start: date, end: date, target: date) -> Offer | None:
+def _offer_from_dialog(
+    dialog, source_url: str, retailer: str, market_id: str, start: date, end: date, target: date,
+    required_variant: str | None,
+) -> Offer | None:
     try:
         event = json.loads(dialog["data-tracking-event"])
         item = event[1]
         if event[0] != "view_promotion" or item.get("promotion_type") != "OFFER":
+            return None
+        if required_variant is not None and item.get("promotion_variant") != required_variant:
             return None
         identifier = clean_text(item.get("promotion_id"))
         name = clean_text(item.get("promotion_item_name"))
@@ -32,6 +38,15 @@ def _offer_from_dialog(dialog, source_url: str, retailer: str, market_id: str, s
         raise ToolError("EDEKA: unbekannte öffentliche Angebotsmetadaten") from exc
     if not identifier or not name or not until or until < start:
         raise ToolError("EDEKA: unvollständige öffentliche Angebotsmetadaten")
+    if required_variant == "NATIONAL":
+        labels = {m.groups() for label in dialog.stripped_strings if (m := START_LABEL.fullmatch(label))}
+        if labels:
+            campaign_days = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+            dated = {day for day in campaign_days for d, m, y in labels
+                     if day.day == int(d) and day.month == int(m) and (y is None or day.year == int(y))}
+            if len(labels) != 1 or len(dated) != 1:
+                return None
+            start = dated.pop()
     if not date_is_current(start, min(end, until), target):
         return None
     labels = [clean_text(n.get_text(" ", strip=True)) for n in dialog.select("span.sr-only")]
@@ -82,7 +97,9 @@ def _offer_from_dialog(dialog, source_url: str, retailer: str, market_id: str, s
         offer_condition=f"ab {quantity} Stück" if quantity else "", comparison_eligible=quantity is None)
 
 
-def parse_market_offers(html: str, source_url: str, retailer: str, market_id: str, target: date) -> list[Offer]:
+def parse_market_offers(
+    html: str, source_url: str, retailer: str, market_id: str, target: date, *, required_variant: str | None = None,
+) -> list[Offer]:
     page = BeautifulSoup(html, "html.parser")
     periods = {(m[1], m[2]) for m in PERIOD.finditer(page.get_text(" ", strip=True))}
     if len(periods) != 1:
@@ -94,10 +111,12 @@ def parse_market_offers(html: str, source_url: str, retailer: str, market_id: st
         raise ToolError("EDEKA: ungültiger öffentlicher Prospektzeitraum") from exc
     if start > end:
         raise ToolError("EDEKA: widersprüchlicher Prospektzeitraum")
+    if required_variant == "NATIONAL" and (end - start).days > 7:
+        raise ToolError("EDEKA: unerwarteter Zeitraum der Superknüller")
     result = [
         offer
         for dialog in page.select('dialog[id^="dialog-angebot-"][data-tracking-event]')
-        if (offer := _offer_from_dialog(dialog, source_url, retailer, market_id, start, end, target)) is not None
+        if (offer := _offer_from_dialog(dialog, source_url, retailer, market_id, start, end, target, required_variant)) is not None
     ]
     if not result and start <= target <= end:
         raise ToolError("EDEKA: moderner Marktprospekt ohne lesbare Angebotsdialoge")
