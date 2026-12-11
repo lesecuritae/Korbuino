@@ -123,7 +123,8 @@ class MarktguruProviderTest {
         val result = MarktguruProvider("Lidl", OkHttpClient(), server.url("/home").toString(), server.url("/search").toString())
             .fetch(RetailerRequest("04109"))
         assertEquals(listOf("fresh", "last"), result.offers.map { it.externalId })
-        assertTrue(result.paginationComplete)
+        assertFalse(result.preserveMissingOffers)
+        assertTrue(result.sourceWarnings.isEmpty())
         server.takeRequest()
         assertEquals(listOf("0", "1", "0", "1"), List(4) { server.takeRequest().requestUrl?.queryParameter("offset") })
     }
