@@ -1,3 +1,15 @@
+## 0.1.89
+
+### Deutsch
+
+- Docker und die native Android-App können auf regionale KaufDA-Wochenprospekte von EDEKA und Marktkauf ausweichen. Korbuino prüft PLZ, Ort, Händler und Gültigkeit vor dem Import.
+- Docker zeigt bei fehlenden regionalen EDEKA-Daten die zentralen EDEKA-Superknüller für teilnehmende Märkte. Die Anzeige weist darauf hin, dass Filialgeltung und Bestand offen sind.
+
+### English
+
+- Docker and the native Android app can fall back to regional EDEKA and Marktkauf flyers from KaufDA. Korbuino verifies the postal code, city, retailer, and valid dates before import.
+- When regional EDEKA data is unavailable, Docker shows central EDEKA promotions for participating stores and marks their local applicability and stock as unconfirmed.
+
 ## 0.1.88
 
 ### Deutsch

@@ -122,6 +122,34 @@ def _viewer_offer(identifier, name, deals, *, brand="", start="2026-09-13T22:00:
     }}
 
 
+def test_marktkauf_city_import_uses_only_the_locally_selected_brochure():
+    source_url = "https://www.kaufda.de/Bielefeld/Marktkauf/p-r60"
+    publisher = {"name": "Marktkauf", "type": "RETAILER"}
+    info = {
+        "location": {"city": "Bielefeld", "countryCode": "DE"},
+        "publisher": publisher,
+        "brochures": {
+            "viewer": [{"id": "1234567890", "publisher": publisher}],
+            "publisher": [{"id": "9876543210", "publisher": publisher}],
+        },
+    }
+    data = {"props": {"pageProps": {"pageInformation": info}}}
+    city_page = f'<script id="__NEXT_DATA__">{json.dumps(data)}</script>'
+
+    def get_bytes(url, _headers):
+        if url == source_url:
+            return city_page.encode()
+        assert "/1234567890/pages?partner=kaufda_web&lat=52.02&lng=8.61" in url
+        item = _viewer_offer("item", "Kaffee", [{"type": "SALES_PRICE", "min": 4.99}])
+        return json.dumps({"contents": [{"offers": [item]}]}).encode()
+
+    source = KaufdaRetailerSource(
+        SimpleNamespace(get_bytes=get_bytes), "Marktkauf", "Marktkauf", "Marktkauf", regional_route="p-r60"
+    )
+    offers = source.load_regional("Bielefeld", date(2026, 9, 17), (52.02, 8.61))
+    assert [(offer.name, offer.price, offer.source_url) for offer in offers] == [("Kaffee", 4.99, source_url)]
+
+
 def _deal(kind, price, condition=None):
     return {"type": kind, "min": price, "max": price, "conditions": [{"other": condition}] if condition else []}
 

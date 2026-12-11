@@ -166,6 +166,16 @@ class PostalCodeLocator:
         except (KeyError, ValueError, TypeError):
             return None
 
+    def verified_location(self, postal_code: str) -> tuple[str, tuple[float, float]]:
+        address = self._address(postal_code)
+        if address.get("postcode") != postal_code or address.get("country_code") != "de":
+            raise ToolError(f"PLZ {postal_code} nicht bestätigt")
+        locality = self.locality(postal_code)
+        coordinates = self.coordinates(postal_code)
+        if not locality or coordinates is None:
+            raise ToolError(f"Ort für PLZ {postal_code} nicht bestätigt")
+        return locality, coordinates
+
     def state(self, postal_code: str) -> str:
         """Return the federal state for source pages that group stores by state."""
         with self._lock:

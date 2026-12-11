@@ -36,6 +36,8 @@ from ..models import Offer, ToolError, PartialOffers
 MarketFilter = Callable[[dict[str, Any]], bool]
 PUBLIC_ORIGIN = "https://www.edeka.de"
 PUBLIC_SEARCH = f"{PUBLIC_ORIGIN}/maerkte/suche/"
+NATIONAL_OFFERS = f"{PUBLIC_ORIGIN}/angebote/"
+NATIONAL_SCOPE = "EDEKA-Superknüller für teilnehmende Märkte. Filialgeltung und Bestand offen."
 PUBLIC_OFFER_PATH = re.compile(r"/maerkte/([0-9]+)/angebote/?")
 
 
@@ -383,7 +385,10 @@ class OfficialEdekaSource:
             raise ToolError("EDEKA: kein eindeutiger Angebotslink des gewählten Marktes")
         return self._read_public_offers(session, next(iter(urls)), market_id, retailer, target)
 
-    def _read_public_offers(self, session: Any, url: str, market_id: str, retailer: str, target: date) -> list[Offer]:
+    def _read_public_offers(
+        self, session: Any, url: str, market_id: str, retailer: str, target: date, *,
+        required_variant: str | None = None,
+    ) -> list[Offer]:
         from .edeka_html import parse_market_offers
 
         response = session.get(url, timeout=self.timeout_seconds)
@@ -395,7 +400,16 @@ class OfficialEdekaSource:
         text = getattr(response, "text", "")
         if not isinstance(text, str) or len(text) > 5_000_000:
             raise ToolError("EDEKA Marktangebote nicht lesbar oder zu groß")
-        return parse_market_offers(text, url, retailer, market_id, target)
+        return parse_market_offers(text, url, retailer, market_id, target, required_variant=required_variant)
+
+    def load_national(self, target: date) -> list[Offer]:
+        offers = self._read_public_offers(
+            self._session(), NATIONAL_OFFERS, "national", "EDEKA", target, required_variant="NATIONAL",
+        )
+        return [
+            replace(offer, coverage_note=NATIONAL_SCOPE, comparison_eligible=False, benefits=())
+            for offer in offers
+        ]
 
     def _load_retailer(
         self,
