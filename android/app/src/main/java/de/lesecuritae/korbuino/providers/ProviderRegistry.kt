@@ -47,6 +47,10 @@ class ProviderRegistry(private val providers: List<RetailerProvider>) {
                     ),
                     surfacePrimaryFailureWhenFallbackEmpty = true,
                 ),
+                FallbackRetailerProvider(
+                    EdekaProvider(http, marktkauf = true),
+                    MarktguruProvider("Marktkauf", http, providerId = "marktkauf", providerDisplayName = "Marktkauf"),
+                ),
                 MarketGateProvider(HtmlFlyerProvider("holab", "HOL'AB!", "https://holab.de/angebote", http), confirmsAbsence = false, hasMarket = HolabMarkets(http)::hasMarket),
                 // trinkgut has no public API the app can use. Marktguru lists its offers
                 // per postal code and simply has none where no store is nearby, which

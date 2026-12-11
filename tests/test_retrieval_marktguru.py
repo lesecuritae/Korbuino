@@ -86,6 +86,24 @@ def test_a_changed_declared_total_is_not_silently_complete():
     assert len(result) == 2 and "Gesamtzahl" in result.note
 
 
+def test_changed_total_restarts_at_page_one_and_returns_only_the_consistent_pass():
+    responses = iter([
+        (0, 3, ("old-1", "old-2")),
+        (2, 4, ("moved-3", "moved-4")),
+        (0, 4, ("new-1", "new-2")),
+        (2, 4, ("new-3", "new-4")),
+    ])
+
+    def pages(_query, offset):
+        expected_offset, total, ids = next(responses)
+        assert offset == expected_offset
+        return {"totalResults": total, "results": [{"id": offer_id} for offer_id in ids]}
+
+    offers = mk(pages)._fetch_query_pages("12345", "Haushalt", {})
+    assert [offer["id"] for offer in offers] == ["new-1", "new-2", "new-3", "new-4"]
+    assert not offers.note
+
+
 @pytest.mark.parametrize("total", [True, -1, "unknown", 0])
 def test_invalid_or_contradictory_total_is_a_failure_before_admission(total):
     with pytest.raises(ToolError):

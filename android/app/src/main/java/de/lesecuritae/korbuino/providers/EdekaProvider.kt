@@ -1,7 +1,9 @@
 package de.lesecuritae.korbuino.providers
 
+import de.lesecuritae.korbuino.BuildConfig
 import de.lesecuritae.korbuino.data.OfferEntity
 import de.lesecuritae.korbuino.data.ProductEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -18,6 +20,7 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -45,15 +48,16 @@ class EdekaProvider(
     private val handoff: (String) -> String? = EdekaHandoffStore::consume,
     private val now: () -> Long = System::currentTimeMillis,
     private val publicBaseUrl: String = "https://www.edeka.de",
+    private val marktkauf: Boolean = false,
 ) : RetailerProvider {
-    override val id = "edeka"
-    override val displayName = "EDEKA"
+    override val id = if (marktkauf) "marktkauf" else "edeka"
+    override val displayName = if (marktkauf) "Marktkauf" else "EDEKA"
 
     @Volatile private var lastPostalCode: String? = null
 
     /** Carries the postal code so the confirmation screen can fetch for it. */
-    override val challengeUrl: String
-        get() = lastPostalCode?.let { "$CHALLENGE_PAGE?$POSTAL_PARAMETER=$it" } ?: CHALLENGE_PAGE
+    override val challengeUrl: String?
+        get() = if (marktkauf) null else lastPostalCode?.let { "$CHALLENGE_PAGE?$POSTAL_PARAMETER=$it" } ?: CHALLENGE_PAGE
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -61,6 +65,7 @@ class EdekaProvider(
         require(POSTAL.matches(request.postalCode)) { "Ungültige PLZ" }
         lastPostalCode = request.postalCode
         val reference = referenceDate(request.week)
+        if (marktkauf) return@withContext fromPublicSearch(request.postalCode, reference)
         handoff(request.postalCode)?.let { return@withContext fromHandoff(it, reference) }
         fromNetwork(request.postalCode, reference)
     }
@@ -85,7 +90,21 @@ class EdekaProvider(
             .addQueryParameter("size", "100")
             .addQueryParameter("searchstring", postalCode)
             .build()
-        val candidates = candidateMarkets(getJson(url.toString()), postalCode)
+        val payload = try {
+            getJson(url.toString())
+        } catch (failure: LegacyHttpError) {
+            if (failure.code !in setOf(403, 404, 410)) throw failure
+            return try {
+                fromPublicSearch(postalCode, reference)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (failure.code != 403) throw error
+                failure.addSuppressed(error)
+                throw failure
+            }
+        }
+        val candidates = candidateMarkets(payload, postalCode)
         check(candidates.isNotEmpty()) { "EDEKA fand für PLZ $postalCode keinen nutzbaren Markt" }
 
         val problems = mutableListOf<String>()
@@ -134,6 +153,47 @@ class EdekaProvider(
         )
     }
 
+    private fun fromPublicSearch(postalCode: String, reference: LocalDate): ProviderResult {
+        val term = if (marktkauf) "$postalCode Marktkauf" else postalCode
+        val url = publicBaseUrl.toHttpUrl().newBuilder()
+            .encodedPath("/maerkte/suche/")
+            .addQueryParameter("suchbegriff", term)
+            .build().toString()
+        val page = Jsoup.parse(getHtml(url), url)
+        check(page.selectFirst("#local-search input[name=term]")?.`val`()?.equals(term, ignoreCase = true) == true) {
+            "$displayName: öffentliche Marktsuche bestätigte den Suchbegriff nicht"
+        }
+        val postal = Regex(""",\s*${Regex.escape(postalCode)}\s""")
+        val candidates = linkedMapOf<String, String>()
+        for (card in page.select("#search-results-markets-list > li disclosure-panel[data-tracking-event]")) {
+            if (!postal.containsMatchIn(card.selectFirst("address")?.text().orEmpty())) continue
+            val event = runCatching { json.parseToJsonElement(card.attr("data-tracking-event")).jsonArray }.getOrNull()
+                ?: continue
+            val label = (event.getOrNull(1) as? JsonObject)?.text("market_name") ?: continue
+            if ((event.firstOrNull() as? JsonPrimitive)?.contentOrNull != "select_market" ||
+                label.contains("marktkauf", ignoreCase = true) != marktkauf) continue
+            for (link in card.select("a[href^=/maerkte/]")) {
+                val path = link.attr("href")
+                val match = PUBLIC_OFFER_PATH.matchEntire(path) ?: continue
+                candidates.putIfAbsent(match.groupValues[1], publicBaseUrl.trimEnd('/') + path.trimEnd('/') + "/")
+                break
+            }
+        }
+        check(candidates.isNotEmpty()) { "$displayName fand für PLZ $postalCode keinen nutzbaren Markt" }
+        val problems = mutableListOf<String>()
+        for ((marketId, source) in candidates.entries.take(MAX_MARKET_CANDIDATES)) {
+            try {
+                val result = parseOffers(EdekaHtmlOffers.parse(getHtml(source), source), marketId, source, reference)
+                if (result.offers.isNotEmpty()) return result
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                problems += "Markt $marketId: ${failure.message}"
+            }
+        }
+        error("$displayName: keine Angebote mit Preisen für PLZ $postalCode ${problems.take(3).joinToString()}")
+    }
+
     internal fun preserveOfferIds(previous: ProviderResult, current: ProviderResult): ProviderResult {
         val oldProducts = previous.products.associateBy { it.id }
         val newProducts = current.products.associateBy { it.id }
@@ -161,13 +221,13 @@ class EdekaProvider(
     }
 
     private fun getHtml(url: String): String = http.newCall(Request.Builder().url(url)
-        .header("Accept", "text/html").header("User-Agent", USER_AGENT).build()).execute().use { response ->
+        .header("Accept", "text/html").header("User-Agent", PUBLIC_USER_AGENT).build()).execute().use { response ->
         check(response.isSuccessful) { "EDEKA Marktseite HTTP ${response.code}" }
         val base = publicBaseUrl.toHttpUrl()
         val final = response.request.url
-        check(final.host == base.host && final.scheme == base.scheme) { "EDEKA: fremder Ursprung der Marktseite" }
+        check(final.host == base.host && final.scheme == base.scheme && final.port == base.port) { "EDEKA: fremder Ursprung der Marktseite" }
         val requested = url.toHttpUrl()
-        if (requested.encodedPath.matches(Regex("""/maerkte/\d+/angebote/?"""))) {
+        if (requested.encodedPath.matches(PUBLIC_OFFER_PATH)) {
             check(final.encodedPath.trimEnd('/') == requested.encodedPath.trimEnd('/')) { "EDEKA: Angebotsseite verweist auf anderen Markt" }
         }
         val body = response.body?.source() ?: error("EDEKA Marktseite fehlt")
@@ -182,7 +242,7 @@ class EdekaProvider(
             .header("User-Agent", USER_AGENT)
             .build()
         http.newCall(call).execute().use { response ->
-            check(response.isSuccessful) { "EDEKA HTTP ${response.code}" }
+            if (!response.isSuccessful) throw LegacyHttpError(response.code)
             return json.parseToJsonElement(response.body?.string().orEmpty())
         }
     }
@@ -247,7 +307,7 @@ class EdekaProvider(
             val price = ProviderParsing.price(doc.text("preis"))?.takeIf { it > 0 } ?: return@forEachIndexed
             val rawId = doc.text("angebotid", "externeid") ?: index.toString()
             val (basePrice, baseUnit) = baseOf(doc.text("basicPrice"))
-            val productId = "edeka-product-$marketId-$rawId"
+            val productId = "$id-product-$marketId-$rawId"
 
             val gtins = (doc["gtins"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }.distinct()
             products += ProductEntity(productId, title, normalizedKey = slug(title), gtin = gtins.singleOrNull())
@@ -258,7 +318,7 @@ class EdekaProvider(
                 productId = productId,
                 externalId = "$marketId:$rawId",
                 priceCents = ProviderParsing.cents(price),
-                loyaltyProgram = member?.let { "edeka_app" }, loyaltyLabel = member?.let { "EDEKA App" },
+                loyaltyProgram = member?.let { "${id}_app" }, loyaltyLabel = member?.let { "$displayName App" },
                 loyaltyPriceCents = member?.let(ProviderParsing::cents),
                 depositCents = ProviderParsing.depositCents(clean(doc.text("beschreibung")).orEmpty()),
                 basePriceCents = basePrice,
@@ -324,6 +384,8 @@ class EdekaProvider(
         .mapNotNull { key -> (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull?.trim() }
         .firstOrNull { it.isNotBlank() }
 
+    private class LegacyHttpError(val code: Int) : IllegalStateException("EDEKA HTTP $code")
+
     companion object {
         const val MAX_MARKET_CANDIDATES = 6
         const val POSTAL_PARAMETER = "korbuino_plz"
@@ -331,8 +393,10 @@ class EdekaProvider(
         private const val MARKET_SEARCH_URL = CHALLENGE_PAGE
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36"
+        private val PUBLIC_USER_AGENT = "Korbuino/${BuildConfig.VERSION_NAME} (+https://github.com/lesecuritae/Korbuino)"
         private val BERLIN: ZoneId = ZoneId.of("Europe/Berlin")
         private val POSTAL = Regex("^\\d{5}$")
+        private val PUBLIC_OFFER_PATH = Regex("""/maerkte/([0-9]+)/angebote/?""")
         private val BASE_PRICE = Regex("(\\d+)?\\s*(kg|g|l|ml)\\s*=\\s*([\\d.,]+)", RegexOption.IGNORE_CASE)
     }
 }
